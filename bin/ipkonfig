@@ -1,0 +1,68 @@
+#!/bin/bash
+# ipkonfig - macOS network info at a glance / macOS 네트워크 정보 한눈에
+# https://github.com/linchaindev/mactools
+
+# 라벨 언어: LANG 이 ko 로 시작하면 한국어, 아니면 영어. IPKONFIG_LANG 로 강제 지정 가능.
+lang=${IPKONFIG_LANG:-${LANG:-en}}
+if [[ $lang == ko* ]]; then
+  L_IFACE=인터페이스 L_SUBNET=서브넷 L_GW=게이트웨이 L_DNS=DNS L_EXT=외부 L_PUB="공인 IP"
+  L_NOLINK="네트워크 연결 없음 (기본 라우팅 없음)" L_FAIL="조회 실패"
+  L_USAGE="사용법: ipkonfig        네트워크 정보 출력
+        ipkonfig -n     공인 IP 조회 생략 (오프라인/빠른 실행)
+        ipkonfig -h     이 도움말"
+else
+  L_IFACE=Interface L_SUBNET=Subnet L_GW=Gateway L_DNS=DNS L_EXT=External L_PUB="Public IP"
+  L_NOLINK="No network connection (no default route)" L_FAIL="lookup failed"
+  L_USAGE="Usage: ipkonfig        show network info
+       ipkonfig -n     skip public IP lookup (offline / faster)
+       ipkonfig -h     this help"
+fi
+
+skip_public=
+case $1 in
+  -h|--help) echo "$L_USAGE"; exit 0 ;;
+  -n|--no-public) skip_public=1 ;;
+esac
+
+b=$'\033[1m'; d=$'\033[2m'; c=$'\033[36m'; r=$'\033[0m'
+[ -t 1 ] || { b=; d=; c=; r=; }   # 파이프로 넘길 땐 색상 제거
+
+# 한글 라벨은 표시폭이 2칸이라 printf %-12s 로는 정렬이 안 맞음 → 직접 계산
+row() {
+  local l=$1 w=0 ch
+  for ((i=0; i<${#l}; i++)); do ch=${l:i:1}
+    [[ $ch == [[:ascii:]] ]] && ((w+=1)) || ((w+=2))
+  done
+  printf "  %s%s%*s%s %s\n" "$d" "$l" $((12-w)) "" "$r" "${2:--}"
+}
+
+# 트래픽이 실제로 나가는 인터페이스 하나만 본다
+iface=$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')
+gw=$(route -n get default 2>/dev/null | awk '/gateway:/{print $2}')
+[ -n "$iface" ] || { echo "$L_NOLINK" >&2; exit 1; }
+
+# en0 -> "Wi-Fi" 처럼 사람이 아는 이름 찾기
+svc=$(networksetup -listnetworkserviceorder 2>/dev/null | awk -v i="$iface" '
+  /^\([0-9]+\)/ { name=substr($0, index($0,")")+2) }
+  $0 ~ "Device: "i"\\)" { print name; exit }')
+
+echo
+echo "${b}${L_IFACE}${r} ${c}${iface}${r}${svc:+ ${d}(${svc})${r}}"
+row "IPv4"      "$(ipconfig getifaddr "$iface")"
+row "$L_SUBNET" "$(ipconfig getoption "$iface" subnet_mask 2>/dev/null)"
+row "$L_GW"     "$gw"
+row "MAC"       "$(ifconfig "$iface" 2>/dev/null | awk '/ether/{print $2; exit}')"
+row "IPv6"      "$(ifconfig "$iface" 2>/dev/null | awk '/inet6/ && !/fe80/ {print $2; exit}')"
+row "$L_DNS"    "$(scutil --dns 2>/dev/null | awk '/nameserver\[[0-9]+\]/ && !s[$3]++ {printf "%s%s", sep, $3; sep=", "}')"
+
+ssid=$(ipconfig getsummary "$iface" 2>/dev/null | awk -F' : ' '/ SSID/{print $2; exit}')
+[ -n "$ssid" ] && row "SSID" "$ssid"
+
+if [ -z "$skip_public" ]; then
+  echo
+  echo "${b}${L_EXT}${r}"
+  pub=$(curl -fsS --max-time 5 https://api.ipify.org 2>/dev/null) \
+    || pub=$(curl -fsS --max-time 5 https://ifconfig.me 2>/dev/null)
+  row "$L_PUB" "${pub:-$L_FAIL}"
+fi
+echo
